@@ -1044,11 +1044,60 @@ website_bucket_name = "simplechat-web-843bd83d340d10c356453887cd"
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：基礎 / 実装 / 発展1 / 発展2
+- どこまで進んだか：基礎 / 実装 / 発展1 / 発展2 基礎
 - やったこと：
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
+
+### 基礎
+
+#### 動作
+- **実行時刻:** `2026-12-06T13:53:12.359Z`（JST `2026-12-06 22:53:12`）
+- **使用モデル:** `us.amazon.nova-lite-v1:0`（共有ロールへの切り替えログはなく、自分の AWS アカウントの Bedrock で直接実行された）
+- **トークン数（usage）:** 入力 `117` tokens / 出力 `415` tokens（合計 `532` tokens）
+- **実行時間（REPORT）:** Duration `5756.99 ms`（コールドスタートの Init Duration: `312.01 ms`、Billed Duration: `6069 ms`）、Max Memory Used `90 MB` / `128 MB`
+
+#### 公開範囲
+- **画面の URL（CloudFront）:** URL を知る人は誰でもログイン画面（HTTPS）にアクセスできるが、認証なしではチャット画面やバックエンドを利用できない。
+- **サインアップ（Cognito）:** 自己サインアップは無効化（`allow_admin_create_user_only = true`）されており、Terraform の `allowed_emails` に事前登録されたメールアドレスのみログイン可能。
+- **API（API Gateway `POST /prod/chat`）:** Cognito Authorizer により保護されており、有効な JWT トークンがない未認証リクエストは API Gateway の段階で `401 Unauthorized` となり、Lambda や Bedrock は呼び出されない。
+
+#### 構成
+`terraform state list` で確認したリソースと各役割の対応は以下の通り。
+- **画面の配信（CDN）:** `aws_cloudfront_distribution.website`, `aws_cloudfront_origin_access_control.website`
+- **画面ファイルの保存（S3）:** `aws_s3_bucket.website`, `aws_s3_bucket_policy.website`, `aws_s3_bucket_public_access_block.website`, `aws_s3_bucket_cors_configuration.website`, `aws_s3_object.index_html`, `aws_s3_object.config_js`, `aws_s3_object.frontend[...]`
+- **利用者の認証（Cognito）:** `aws_cognito_user_pool.chatbot`, `aws_cognito_user_pool_client.chatbot`, `aws_cognito_user.allowed[0]`
+- **API の入口（API Gateway）:** `aws_api_gateway_rest_api.chatbot`, `aws_api_gateway_resource.chat`, `aws_api_gateway_method.chat_post`, `aws_api_gateway_authorizer.cognito`, `aws_api_gateway_integration.chat_post`, `aws_api_gateway_deployment.chatbot`, `aws_api_gateway_stage.prod`（および CORS 用リソース）
+- **アプリの処理（Lambda）:** `aws_lambda_function.chat`, `aws_iam_role.chat_lambda`, `aws_iam_role_policy_attachment.chat_lambda_basic`, `aws_lambda_permission.api_gateway`
+- **回答の生成（Bedrock）:** `aws_iam_role_policy.chat_lambda_bedrock`（環境変数 `MODEL_ID = "us.amazon.nova-lite-v1:0"`）
+- **ログ（CloudWatch Logs）:** `aws_cloudwatch_log_group.chat_lambda`
+
+#### 月額試算
+- **前提条件:**
+  - 月間質問数：利用者 100 人 × 1 日 10 回 × 20 日 = **20,000 回/月**
+  - 1 回あたりのトークン数（STEP 5 ログより）：入力 `117` tokens、出力 `415` tokens（※会話を継続する場合は過去の履歴分も入力トークンに加算される）
+  - モデル単価（Amazon Bedrock `us.amazon.nova-lite-v1:0` / `us-east-1` オンデマンド）：
+    - 入力：$0.00006 / 1,000 tokens（$0.06 / 1M tokens）
+    - 出力：$0.00024 / 1,000 tokens（$0.24 / 1M tokens）
+- **推論の月額計算:**
+  - 入力分：`20,000 × (117 / 1,000) × $0.00006 = $0.1404`
+  - 出力分：`20,000 × (415 / 1,000) × $0.00024 = $1.9920`
+  - **推論の月額合計：$2.1324 / 月（約 $2.13）**
+- **その他インフラ費用（無料利用枠控除前の概算）:**
+  - **AWS Lambda:** 20,000 回・128MB・Billed Duration 6,069 ms/回（約 15,173 GB-秒）で約 $0.26/月（※常時無料枠：月 100 万リクエスト・400,000 GB-秒まで無料）
+  - **Amazon API Gateway:** 20,000 リクエスト（$3.50 / 100万件）で約 $0.07/月（※新規アカウント 12 か月間は月 100 万リクエストまで無料）
+  - **CloudFront / S3 / CloudWatch Logs:** 静的配信・ログ保存（数 MB 規模）で約 $0.10/月未満（※CloudFront は月 1 TB 転送・1,000 万リクエストまで常時無料枠あり）
+
 - AI ツールを使った箇所と、自分で確かめた範囲：
+- AI ツールを使った箇所と、自分で確かめた範囲：
+  - **AI ツールを使った箇所：** 演習手順・Terraform 構成ファイルの役割の解説、基礎レベルの回答フォーマット作成、および CloudWatch Logs の出力値（入力 117 tokens・出力 415 tokens）に基づく月額推論費用の計算式と概算の整理に AI アシスタントを使用した。
+  - **自分で確かめた範囲：** GitHub Codespaces 上での `aws sso login`・`terraform plan` / `apply` による 36 リソースのデプロイ実行、ブラウザからのログインとチャット応答の動作確認、`curl` による未認証アクセス（401 エラー）の検証、CloudWatch Logs の取得、および出力されたトークン数・料金計算結果と `terraform state list` の内容の照合はすべて自分の環境で実行・確認した。
+
 - 気づき・疑問：
+
+- 気づき・疑問：
+  - **気づき（コスト構造）：** 月額 20,000 回の試算を行うと、Lambda や API Gateway のインフラ費用（数セント〜数十セント）よりも、LLM の出力トークン費用（415 tokens × 単価 × 回数 = 約 $1.99）が全体の大部分を占めることが分かった。本番運用ではモデル選定や `maxTokens`・プロンプト設計による出力長制御がコストに直結すると実感した。
+  - **気づき（多層防御と運用の分離）：** S3 を完全非公開にして CloudFront（OAC）経由でのみ配信し、API Gateway の Cognito Authorizer で未認証リクエストを Lambda 起動前に `401` で弾く構成により、不正アクセスによる不要な Lambda 実行や Bedrock 課金を防げる仕組みが理解できた。また、Terraform の state を S3 に分離することで、Codespace のような一時的な開発環境を作り直しても安全に構成管理や `terraform destroy` ができる点も実践的だった。
+  - **疑問：** 会話を長く続けると過去の `conversationHistory` が毎回 `inputTokens` に積み上がっていくが、実運用ではどの程度のターン数で履歴を要約（コンテキスト圧縮）したり、Prompt Caching を有効化したりするのが一般的か。また、Lambda のコールドスタート（初回 `Init Duration: 312 ms`）がユーザー体感に与える影響をさらに抑えるベストプラクティスも知りたい。
 
 ### 実装 の記録
 
